@@ -1,49 +1,55 @@
 # container-bench
 
-Benchmarks Cloudflare Containers (and optionally Modal + Vercel) every hour,
-stores results in Workers Analytics Engine, and shows them on a dashboard:
+Benchmarks Cloudflare Containers vs Modal every hour — **same custom image,
+same instance size (1 vCPU / 2 GiB)** — and shows the results on a dashboard:
 
 **https://container-bench.punkeel.workers.dev**
 
 ## What it measures
 
-Per Cloudflare instance size (`lite` … `standard-4`, via the
-`durable_object` scheduling policy so the Durable Object picks the size):
+Each hourly run, per platform:
 
-- **Cold boot** — `container.destroy()` → `start()` → first HTTP 200 (end to
-  end, including the Durable Object hop)
-- **Warm boot** — immediate destroy + restart (image/host caches hot)
-- **Warm request** — latency of one request to the hot container
+- **Cold boot** — first request after idle. Cloudflare: measured inside the
+  Durable Object (`container.destroy()` → `start()` → first HTTP 200). Modal:
+  measured end-to-end from the Cloudflare edge (includes network RTT).
+- **Warm request** — latency of an immediately-following request to the hot
+  container, measured the same way on both platforms.
+- **Warm boot** — Cloudflare only: immediate destroy + restart (image/host
+  caches hot). Modal has no external equivalent ("—" in the table).
 - **CPU** — sha256 throughput (4 MiB × 10), prime count < 60k
 - **Memory** — memcpy bandwidth (32 MiB × 40)
 - **Disk** — sequential write 128 MiB with fsync, sequential read, random 4K
   write/read IOPS
 
+Both platforms run the exact same Dockerfile (`container/Dockerfile`,
+node:26-trixie-slim + `server.js`); Modal adds its mandatory Python runtime
+layer on top. All results go into one Workers Analytics Engine dataset; the
+dashboard queries it back through the Analytics SQL binding (no tokens).
+
 ## Layout
 
 - `cloudflare.config.ts` — Worker + Container + hourly cron (`0 * * * *`)
-- `container/server.js` + `Dockerfile` — Node 26 bench server (Debian trixie)
+- `container/` — the shared image (Dockerfile + Node 26 bench server)
 - `src/index.ts` — `BenchDO` (container lifecycle + measurements), API,
-  external provider pulls, Analytics Engine writes
+  external provider pull, Analytics Engine writes
 - `src/dashboard.html` — the dashboard (served by the Worker)
-- `providers/modal` — Modal app running the same container/server.js
-- `providers/vercel` — Vercel function running the same benchmarks
+- `providers/modal` — Modal app running the same Dockerfile
 
-## Deploy / run
+The Cloudflare side uses the `durable_object` scheduling policy and boots a
+custom instance size (`{ vcpu: 1, memoryMib: 2048, diskMb: 8192 }`) matched to
+the Modal function's `cpu=1.0, memory=2048`. Modal's sandbox exposes the
+whole host VM through `/proc`, so the configured allocation is reported via
+`BENCH_VCPUS`/`BENCH_MEM_MIB` env vars instead.
+
+## Deploy
 
 ```sh
-npx cf deploy                                  # deploy everything
-curl -X POST https://…/run                     # manual run, all 6 sizes
+npx cf deploy     # Cloudflare Worker + Container + cron
+curl -X POST https://…/run                    # manual Cloudflare run
+curl "https://…/run-external?provider=modal" # manual Modal run
 ```
 
-## Optional: other providers (both free)
-
 ### Modal — real container, $30/month free credits (uses cents)
-
-Modal builds the exact same `container/Dockerfile` as Cloudflare (it adds its
-mandatory Python runtime layer on top). The cron runs a cold→warm sequence on
-both platforms: cold request (first after idle), warm request (immediate
-second request), then the bench suite.
 
 ```sh
 docker build -t modal-cli -f providers/modal/cli.Dockerfile .
@@ -54,29 +60,16 @@ docker run --rm -v "$HOME/.modal.toml:/root/.modal.toml" \
 # note the URL, e.g. https://<ws>--container-bench-serve.modal.run
 ```
 
-### Vercel — serverless function (not a container), Hobby plan $0
+Put the URL in `cloudflare.config.ts` (`MODAL_BENCH_URL`) and redeploy. The
+hourly cron then runs the cold→warm sequence against it alongside the
+Cloudflare sweep.
 
-```sh
-npm i -g vercel && vercel login
-cd providers/vercel && vercel deploy --prod
-# note the URL, e.g. https://container-bench.vercel.app
-```
+## Caveats
 
-### Wire them up
-
-Put both URLs in `cloudflare.config.ts` (`MODAL_BENCH_URL` /
-`VERCEL_BENCH_URL`) and redeploy:
-
-```sh
-npx cf deploy
-```
-
-The hourly cron then calls each provider's `/health` (measuring cold-start
-latency from the Cloudflare edge — a cold instance reports its own
-`uptimeMs`) and `/bench`, and stores everything in the same dataset. External
-rows appear as dashed lines on the charts and rows in the comparison table.
-
-Caveats: Vercel functions run in one region (us-east-1 on Hobby), so e2e
-latency includes network distance from Cloudflare's edge; and Vercel's
-ephemeral `/tmp` may be too small for the disk benchmarks, in which case
-those columns show "—".
+- Modal's `scaledown_window=60` guarantees a cold start on the hourly cadence,
+  but its enforcement is lazy — rapid back-to-back manual runs may hit a
+  container that hasn't reaped yet.
+- Modal's CPU limits are loosely enforced (the host's cores are visible and
+  bursty), so its compute numbers partly reflect that.
+- Modal cold-start measurements include network distance from the Cloudflare
+  edge to us-east; at ~200ms it doesn't change the story.

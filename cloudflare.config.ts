@@ -38,11 +38,10 @@ export default defineConfig({
 			METRICS: bindings.analyticsEngineDataset({ name: "container_bench" }),
 			// Query metrics back for the dashboard, no API token needed
 			ANALYTICS_SQL: bindings.analyticsSql(),
-			// Optional external providers to benchmark hourly (empty = skip).
+			// Optional external provider to benchmark hourly (empty = skip).
 			MODAL_BENCH_URL: bindings.text(
 				"https://punkeel--container-bench-serve.us-east.modal.run",
 			),
-			VERCEL_BENCH_URL: bindings.text(""),
 		},
 	},
 	containers: [benchContainer],

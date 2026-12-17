@@ -263,7 +263,7 @@ export class BenchDO extends DurableObject {
 // ---------------------------------------------------------------------------
 interface Point {
 	label: string; // blob1: CF instance size, or provider name for externals
-	provider: string; // blob5: "cloudflare" | "modal" | "vercel"
+	provider: string; // blob5: "cloudflare" | "modal"
 	trigger: string;
 	coldBootMs: number | null;
 	apiMs: number | null;
@@ -334,7 +334,7 @@ async function querySeries(hours: number) {
 	const res = await env.ANALYTICS_SQL.query({
 		// Only keep the matched-size comparison: the current CF size and
 		// external providers. Legacy CF stock-size rows are excluded.
-		query: `${SERIES_SELECT} WHERE timestamp > NOW() - INTERVAL '${h}' HOUR AND (blob1 = '${CF_SIZE_LABEL}' OR blob5 IN ('modal', 'vercel')) ORDER BY timestamp ASC`,
+		query: `${SERIES_SELECT} WHERE timestamp > NOW() - INTERVAL '${h}' HOUR AND (blob1 = '${CF_SIZE_LABEL}' OR blob5 = 'modal') ORDER BY timestamp ASC`,
 	});
 	return res.data;
 }
@@ -342,13 +342,13 @@ async function querySeries(hours: number) {
 async function queryLatest() {
 	const res = await env.ANALYTICS_SQL.query({
 		// The Analytics SQL binding requires a time range on every query.
-		query: `${SERIES_SELECT} WHERE timestamp > NOW() - INTERVAL '2160' HOUR AND (blob1 = '${CF_SIZE_LABEL}' OR blob5 IN ('modal', 'vercel')) ORDER BY timestamp DESC LIMIT 1`,
+		query: `${SERIES_SELECT} WHERE timestamp > NOW() - INTERVAL '2160' HOUR AND (blob1 = '${CF_SIZE_LABEL}' OR blob5 = 'modal') ORDER BY timestamp DESC LIMIT 1`,
 	});
 	return res.data[0] ?? null;
 }
 
 // ---------------------------------------------------------------------------
-// External providers (Modal, Vercel): the hourly cron calls their /health and
+// External provider (Modal): the hourly cron calls its /health and
 // /bench endpoints, measures end-to-end latency, and records their metrics
 // in the same dataset. Providers report process uptime so we can tell cold
 // from warm.
@@ -448,7 +448,6 @@ export default {
 		const targets = (
 				[
 					["modal", secretUrl("MODAL_BENCH_URL")],
-					["vercel", secretUrl("VERCEL_BENCH_URL")],
 				] as const
 			).filter(([name, url]) => url && (!provider || name === provider));
 			if (!targets.length) {
@@ -474,7 +473,6 @@ export default {
 		// External providers run in parallel with the Cloudflare sweep.
 		for (const [provider, secret] of [
 			["modal", secretUrl("MODAL_BENCH_URL")],
-			["vercel", secretUrl("VERCEL_BENCH_URL")],
 		] as const) {
 			if (secret) {
 				ctx.waitUntil(
