@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="color-scheme" content="dark" />
+<title>Cloudflare vs Modal · container bench</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+	:root {
+		--bg: #0e0e0c;
+		--ink: #edebe3;
+		--ink-2: #b4b2a9;
+		--muted: #85837a;
+		--faint: #55544d;
+		--rule: #24241f;
+		--green: #7fee64;
+		--orange: #f6821f;
+		--serif: "Iowan Old Style", "Charter", "Source Serif Pro", "Source Serif 4", Georgia, serif;
+		--sans: -apple-system, BlinkMacSystemFont, "Inter", "Helvetica Neue", "Segoe UI", sans-serif;
+		--mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+	}
+	* { box-sizing: border-box; }
+	html { background: var(--bg); }
+	body {
+		margin: 0 auto; max-width: 1200px; padding: 48px 40px 64px;
+		color: var(--ink); font: 14px/1.45 var(--sans);
+		-webkit-font-smoothing: antialiased;
+	}
+	.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+	/* ---- header ---------------------------------------------------- */
+	header {
+		display: flex; align-items: flex-end; justify-content: space-between; gap: 24px;
+		flex-wrap: wrap; padding-bottom: 18px; border-bottom: 1.5px solid var(--ink);
+	}
+	h1 {
+		margin: 0 0 20px; font: 400 44px/1 var(--serif); letter-spacing: -0.015em;
+	}
+	h1 .p { padding-bottom: 2px; border-bottom: 3px solid; }
+	h1 .cf { border-color: var(--orange); }
+	h1 .md { border-color: var(--green); }
+	h1 i { font-size: 0.6em; color: var(--muted); margin: 0 0.3em; }
+	.meta { font: 11.5px/1.4 var(--mono); color: var(--muted); letter-spacing: 0.01em; }
+	.meta b { color: var(--ink-2); font-weight: 400; }
+	.meta .sep { color: var(--faint); margin: 0 0.5em; }
+	.meta.err b { color: var(--orange); }
+
+	.stamp { text-align: right; }
+
+	/* ---- comparison table ----------------------------------------- */
+	.table-wrap { overflow-x: auto; margin: 4px 0 52px; }
+	table { width: 100%; border-collapse: collapse; --grow-n: 29px; --grow-l: 6px; }
+	th, td { padding: 7px 0 7px 16px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--rule); }
+	th:first-child, td:first-child { padding-left: 0; text-align: left; }
+	thead th { padding-top: 22px; padding-bottom: 10px; border-bottom: 1px solid var(--faint); vertical-align: bottom; font-weight: 400; }
+	thead .prov { font: 500 13px var(--sans); color: var(--ink); }
+	thead .prov .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; }
+	thead .sub, .cat { font: 10.5px var(--mono); color: var(--faint); letter-spacing: 0.06em; }
+	thead .sub { display: block; margin-top: 3px; letter-spacing: 0.02em; }
+	.cat { width: 96px; text-transform: uppercase; }
+	tr.grp td { border-top: 1px solid var(--faint); }
+	tbody tr:first-child td { border-top: 0; }
+	.metric { color: var(--ink); text-align: left !important; padding-left: 0 !important; }
+	.metric .dir { font: 12px var(--sans); color: var(--muted); margin-left: 7px; }
+	thead .lbl { text-align: left; padding-left: 0; font: 10.5px var(--mono); color: var(--faint); letter-spacing: 0.06em; text-transform: uppercase; }
+	td.v { font: 13px var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); width: 26%; }
+	td.v .u { color: var(--faint); font-size: 11px; margin-left: 5px; display: inline-block; min-width: 30px; text-align: left; }
+	td.v.lose { color: var(--ink-2); }
+	td.v.win { font-weight: 600; }
+	/* Win magnitude: --m (0..1, log of the ratio) scales the winner's number, its chip and the metric name.
+	   Units stay fixed so the unit slots (and the numbers' right edges) still align; cells share a baseline. */
+	tbody td { vertical-align: baseline; padding-top: calc(7px + var(--m, 0) * 6px); padding-bottom: calc(7px + var(--m, 0) * 5px); }
+	td.v .n { line-height: 1; }
+	td.v.win .n { font-size: calc(13px + var(--m, 0) * var(--grow-n)); letter-spacing: calc(var(--m, 0) * -0.04em); }
+	td.v.win .chip { font-size: calc(10.5px + var(--m, 0) * 2px); }
+	td.metric { font-size: calc(14px + var(--m, 0) * var(--grow-l)); }
+	td.metric .dir { font-size: calc(12px + var(--m, 0) * 4px); }
+	td.v.na { color: var(--faint); }
+	.chip {
+		display: inline-block; margin-right: 12px; padding: 2px 6px 1px; border-radius: 2px;
+		font: 500 10.5px/1.3 var(--mono); color: var(--green);
+		background: rgba(127, 238, 100, 0.09); box-shadow: inset 0 0 0 1px rgba(127, 238, 100, 0.32);
+	}
+	tbody tr:hover td { background: rgba(237, 235, 227, 0.025); }
+
+	/* ---- charts ---------------------------------------------------- */
+	.charts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px 36px; }
+	figure { margin: 0; position: relative; display: flex; flex-direction: column; }
+	figure.wide { grid-column: span 2; }
+	figcaption {
+		display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+		flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--faint); margin-bottom: 12px;
+	}
+	figcaption h2 { margin: 0; font: 400 19px/1.2 var(--serif); letter-spacing: -0.005em; }
+	figcaption .key { font: 11px var(--mono); color: var(--muted); white-space: nowrap; }
+	figcaption .key .arrow { color: var(--ink-2); font-family: var(--sans); }
+	figcaption .key .unit { color: var(--ink-2); margin-left: 10px; padding-left: 10px; border-left: 1px solid var(--rule); }
+	.legend { font: 11px var(--mono); color: var(--muted); margin: -6px 0 8px; }
+	.legend svg { vertical-align: middle; margin-right: 6px; }
+	.legend span + span { margin-left: 16px; }
+	.plot { position: relative; flex: 1 1 auto; min-height: 172px; }
+	figure.wide .plot { min-height: 200px; }
+	figure.nodata .plot canvas { visibility: hidden; }
+	figure.nodata .plot::after {
+		content: "no data in this window"; position: absolute; inset: 0; display: grid; place-items: center;
+		font: italic 14px var(--serif); color: var(--faint);
+	}
+
+	/* ---- empty ----------------------------------------------------- */
+	.empty { padding: 96px 0 104px; text-align: center; border-bottom: 1px solid var(--rule); }
+	.empty p { margin: 0; font: italic 24px var(--serif); color: var(--ink-2); }
+	.empty small { display: block; margin-top: 10px; font: 11.5px var(--mono); color: var(--faint); }
+	body.is-empty .charts { display: none; }
+
+	@media (max-width: 900px) {
+		body { padding: 28px 18px 48px; }
+		h1 { font-size: 34px; }
+		header { row-gap: 4px; }
+		.stamp { text-align: left; }
+		.charts { grid-template-columns: minmax(0, 1fr); }
+		figure.wide { grid-column: auto; }
+		.cat { display: none; }
+		.chip { margin-right: 8px; }
+		table { --grow-n: 15px; --grow-l: 3px; }
+	}
+</style>
+</head>
+<body>
+<header>
+	<div>
+		<h1><span class="p cf">Cloudflare</span><i>vs</i><span class="p md">Modal</span></h1>
+		<div class="meta" id="meta">container bench<span class="sep">/</span>1 vCPU · 2 GiB<span class="sep">/</span>loading…</div>
+	</div>
+	<div class="meta stamp" id="stamp"></div>
+</header>
+
+<div class="table-wrap" id="compare"></div>
+
+<section class="charts">
+	<figure class="wide" id="f-boot">
+		<figcaption><h2>Cold &amp; warm boot</h2><span class="key"><span class="arrow">↓</span> lower is better<span class="unit">ms</span></span></figcaption>
+		<div class="legend">
+			<span><svg width="22" height="2"><line x1="0" y1="1" x2="22" y2="1" stroke="#85837a" stroke-width="2"/></svg>cold</span>
+			<span><svg width="22" height="2"><line x1="0" y1="1" x2="22" y2="1" stroke="#85837a" stroke-width="2" stroke-dasharray="4 3"/></svg>warm restart</span>
+		</div>
+		<div class="plot"><canvas id="boot"></canvas></div>
+	</figure>
+	<figure id="f-sha">
+		<figcaption><h2>CPU · sha256</h2><span class="key"><span class="arrow">↑</span> higher is better<span class="unit">MB/s</span></span></figcaption>
+		<div class="plot"><canvas id="sha"></canvas></div>
+	</figure>
+	<figure id="f-mem">
+		<figcaption><h2>Memory · memcpy</h2><span class="key"><span class="arrow">↑</span> higher is better<span class="unit">MB/s</span></span></figcaption>
+		<div class="plot"><canvas id="mem"></canvas></div>
+	</figure>
+	<figure id="f-seqw">
+		<figcaption><h2>Disk · seq write</h2><span class="key"><span class="arrow">↑</span> higher is better<span class="unit">MB/s</span></span></figcaption>
+		<div class="plot"><canvas id="seqw"></canvas></div>
+	</figure>
+	<figure id="f-randr">
+		<figcaption><h2>Disk · rand 4K read</h2><span class="key"><span class="arrow">↑</span> higher is better<span class="unit">IOPS</span></span></figcaption>
+		<div class="plot"><canvas id="randr"></canvas></div>
+	</figure>
+</section>
+
+<script>
+const INK = "#edebe3", MUTED = "#85837a", FAINT = "#55544d", RULE = "#24241f", BG = "#0e0e0c";
+const COLORS = { "1vcpu-2gib": "#f6821f", "modal": "#7fee64", "vercel": INK };
+const NAMES = { "1vcpu-2gib": "Cloudflare", "modal": "Modal", "vercel": "Vercel" };
+const COMPARABLE = ["1vcpu-2gib", "modal", "vercel"];
+const HOURS = 168; // fixed window: last 7 days
+const GAP_MS = 3 * 3600e3; // break lines across gaps longer than this
+const HOUR = 3600e3, DAY = 24 * HOUR;
+
+// [category, label, key, unit, higher-is-better? (null = spec, not ranked)]
+const METRICS = [
+	["startup", "Cold boot", "cold_boot_ms", "ms", false],
+	["", "Warm boot", "warm_boot_ms", "ms", false],
+	["", "Warm request", "warm_req_ms", "ms", false],
+	["compute", "CPU · sha256", "cpu_sha_mbs", "MB/s", true],
+	["", "CPU · primes", "cpu_prime_ms", "ms", false],
+	["memory", "Memory · memcpy", "mem_copy_mbs", "MB/s", true],
+	["disk", "Seq write", "io_seq_write_mbs", "MB/s", true],
+	["", "Seq read", "io_seq_read_mbs", "MB/s", true],
+	["", "Rand 4K write", "io_rand_write_iops", "IOPS", true],
+	["", "Rand 4K read", "io_rand_read_iops", "IOPS", true],
+	["instance", "vCPU", "vcpus", "", null],
+	["", "RAM", "mem_total_mib", "MiB", null],
+];
+
+const val = v => typeof v === "number" && isFinite(v) && v >= 0 ? v : null;
+const fmt = v => v == null ? "—" : v.toLocaleString("en-US", { maximumFractionDigits: v < 100 && v % 1 ? 1 : 0 });
+// Win ratio -> 0..1 on a log scale: <=1.15x stays at baseline, 30x+ is full size.
+const magnitude = r => Math.min(1, Math.max(0, Math.log(r / 1.15) / Math.log(30 / 1.15)));
+const compact = v => v.toLocaleString("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const esc = s => String(s).replace(/[<>&"]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
+const groupOf = r => !r.provider || r.provider === "cloudflare" ? r.label : r.provider;
+const tsNum = ts => new Date(String(ts).replace(" ", "T") + "Z").getTime();
+const nameOf = g => NAMES[g] || (g.includes("vcpu") ? "Cloudflare" : g);
+const colorOf = g => COLORS[g] || MUTED;
+const order = gs => gs.sort((a, b) => (COMPARABLE.indexOf(a) + 1 || 99) - (COMPARABLE.indexOf(b) + 1 || 99) || a.localeCompare(b));
+const hhmm = t => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+const dayFmt = t => new Date(t).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+
+function byGroup(rows) {
+	const out = {};
+	for (const r of rows) (out[groupOf(r)] ??= []).push(r);
+	for (const rs of Object.values(out)) rs.sort((a, b) => a._t - b._t);
+	return out;
+}
+
+/* ---- comparison table ---------------------------------------------- */
+function renderCompare(groups, G) {
+	const el = document.getElementById("compare");
+	if (!G.length) {
+		el.innerHTML = `<div class="empty"><p>No runs in the last 7 days.</p><small>the hourly cron will fill this in</small></div>`;
+		return;
+	}
+	// Latest non-null value per metric per group (rows may omit individual metrics).
+	const latest = (g, key) => {
+		const rs = groups[g];
+		for (let i = rs.length - 1; i >= 0; i--) if (val(rs[i][key]) != null) return val(rs[i][key]);
+		return null;
+	};
+	const head = `<tr><th class="cat"></th><th class="lbl">latest run</th>${G.map(g => {
+		const last = groups[g][groups[g].length - 1]._t;
+		return `<th><span class="prov"><span class="dot" style="background:${colorOf(g)}"></span>${esc(nameOf(g))}</span>` +
+			`<span class="sub">${esc(g)} · ${dayFmt(last)} ${hhmm(last)}</span></th>`;
+	}).join("")}</tr>`;
+
+	const body = METRICS.map(([cat, label, key, unit, higher]) => {
+		const vals = Object.fromEntries(G.map(g => [g, latest(g, key)]));
+		let win = null, chip = "", mag = 0;
+		if (higher !== null) {
+			const cmp = G.filter(g => COMPARABLE.includes(g) && vals[g] != null && vals[g] > 0).map(g => ({ g, v: vals[g] }));
+			if (cmp.length >= 2) {
+				const better = (a, b) => higher ? b.v > a.v : b.v < a.v;
+				const best = cmp.reduce((a, b) => better(a, b) ? b : a);
+				const worst = cmp.reduce((a, b) => better(a, b) ? a : b);
+				// worst/best for lower-is-better; inverted for higher-is-better so it's always >= 1
+				const ratio = higher ? best.v / worst.v : worst.v / best.v;
+				if (ratio >= 1.05) { win = best.g; chip = `${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}× faster`; mag = magnitude(ratio); }
+			}
+		}
+		const cells = G.map(g => {
+			const v = vals[g];
+			const cls = v == null ? "na" : win == null || !COMPARABLE.includes(g) ? "" : g === win ? "win" : "lose";
+			return `<td class="v ${cls}">${g === win ? `<span class="chip">${chip}</span>` : ""}<span class="n">${fmt(v)}</span><span class="u">${v != null ? unit : ""}</span></td>`;
+		}).join("");
+		const dir = higher === true ? `<span class="dir" title="higher is better">↑</span>` : higher === false ? `<span class="dir" title="lower is better">↓</span>` : "";
+		return `<tr class="${cat ? "grp" : ""}"${mag ? ` style="--m:${mag.toFixed(3)}"` : ""}><td class="cat">${cat}</td><td class="metric">${label}${dir}</td>${cells}</tr>`;
+	}).join("");
+
+	el.innerHTML = `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
+}
+
+/* ---- charts --------------------------------------------------------- */
+Chart.defaults.font.family = getComputedStyle(document.documentElement).getPropertyValue("--mono");
+Chart.defaults.color = MUTED;
+const charts = {};
+
+// Ticks on round local-time boundaries (hours or days), ~5 per axis.
+function timeTicks(lo, hi) {
+	const steps = [HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY];
+	const step = steps.find(s => (hi - lo) / s <= 6) || 14 * DAY;
+	const tz = new Date(lo).getTimezoneOffset() * 60e3;
+	const out = [];
+	for (let t = Math.ceil((lo - tz) / step) * step + tz; t <= hi; t += step) out.push(t);
+	return { ticks: out, daily: step >= DAY };
+}
+
+function seriesFor(rs, key) {
+	const data = [];
+	let prev = null;
+	for (const r of rs) {
+		const y = val(r[key]);
+		if (y == null) continue;
+		if (prev != null && r._t - prev > GAP_MS) data.push({ x: (prev + r._t) / 2, y: null });
+		data.push({ x: r._t, y });
+		prev = r._t;
+	}
+	// Show dots when sparse, and always on isolated points (no line through them).
+	const sparse = data.filter(p => p.y != null).length <= 36;
+	const lone = i => (data[i - 1]?.y ?? null) == null && (data[i + 1]?.y ?? null) == null;
+	const radius = data.map((p, i) => sparse ? 3 : lone(i) ? 2.5 : 0);
+	return { data, radius };
+}
+
+function renderChart(id, groups, G, keys, unit, xr) {
+	const datasets = [];
+	for (const g of G) keys.forEach((key, k) => {
+		const { data, radius } = seriesFor(groups[g], key);
+		if (!data.length) return;
+		const c = colorOf(g), warm = k > 0;
+		datasets.push({
+			label: nameOf(g) + (warm ? " · warm" : keys.length > 1 ? " · cold" : ""),
+			data, borderColor: c, backgroundColor: warm ? BG : c, pointBorderColor: c,
+			pointRadius: radius, pointHoverRadius: 4, pointBorderWidth: warm ? 1.5 : 0, pointHitRadius: 8,
+			borderWidth: 1.5, borderDash: warm ? [4, 3] : [], tension: 0, spanGaps: false,
+		});
+	});
+	const fig = document.getElementById(id).closest("figure");
+	fig.classList.toggle("nodata", !datasets.length);
+	const { ticks, daily } = timeTicks(xr.lo, xr.hi);
+	const options = {
+		responsive: true, maintainAspectRatio: false, animation: false,
+		layout: { padding: { top: 4, right: 4 } },
+		interaction: { mode: "nearest", axis: "x", intersect: false },
+		plugins: {
+			legend: { display: false },
+			tooltip: {
+				backgroundColor: "#171714", borderColor: FAINT, borderWidth: 1,
+				titleColor: MUTED, bodyColor: INK, cornerRadius: 2, padding: 10, boxPadding: 4,
+				titleFont: { size: 10.5, weight: "normal" }, bodyFont: { size: 12 }, usePointStyle: true,
+				callbacks: {
+					title: items => items.length ? `${dayFmt(items[0].parsed.x)}, ${hhmm(items[0].parsed.x)}` : "",
+					label: i => ` ${i.dataset.label}   ${fmt(i.parsed.y)} ${unit}`,
+				},
+			},
+		},
+		scales: {
+			x: {
+				type: "linear", min: xr.lo, max: xr.hi,
+				grid: { display: false }, border: { color: FAINT },
+				ticks: { color: FAINT, font: { size: 10 }, maxRotation: 0, autoSkip: false,
+					callback: v => daily ? dayFmt(v) : (hhmm(v) === "00:00" ? dayFmt(v) : hhmm(v)) },
+				afterBuildTicks: a => { a.ticks = ticks.map(value => ({ value })); },
+			},
+			y: {
+				beginAtZero: true, grace: "8%", border: { display: false },
+				grid: { color: RULE, drawTicks: false },
+				ticks: { color: FAINT, font: { size: 10 }, maxTicksLimit: 5, padding: 8, callback: v => compact(v) },
+			},
+		},
+	};
+	if (charts[id]) charts[id].destroy();
+	charts[id] = new Chart(document.getElementById(id), { type: "line", data: { datasets }, options });
+}
+
+/* ---- load ----------------------------------------------------------- */
+let seq = 0;
+async function load() {
+	const my = ++seq;
+	const meta = document.getElementById("meta"), stamp = document.getElementById("stamp");
+	let rows;
+	try {
+		const res = await fetch(`/api/series?hours=${HOURS}`);
+		if (!res.ok) throw new Error(`HTTP ${res.status}`);
+		rows = (await res.json()).rows || [];
+	} catch (e) {
+		if (my !== seq) return;
+		stamp.classList.add("err");
+		stamp.innerHTML = `<b>couldn't load data (${esc(e.message)})</b> · retrying in 5 min`;
+		return;
+	}
+	if (my !== seq) return;
+	rows = rows.filter(r => r && r.timestamp).map(r => ({ ...r, _t: tsNum(r.timestamp) })).filter(r => isFinite(r._t));
+
+	const groups = byGroup(rows);
+	const G = order(Object.keys(groups));
+	document.body.classList.toggle("is-empty", !G.length);
+	renderCompare(groups, G);
+
+	if (G.length) {
+		// Shared x-range: first run in the window (or at least 6h back) to now.
+		const hi = Math.max(Date.now(), ...rows.map(r => r._t));
+		let lo = Math.max(hi - HOURS * HOUR, Math.min(...rows.map(r => r._t)));
+		if (hi - lo < 6 * HOUR) lo = hi - 6 * HOUR;
+		lo -= (hi - lo) * 0.02;
+		const xr = { lo, hi };
+		renderChart("boot", groups, G, ["cold_boot_ms", "warm_boot_ms"], "ms", xr);
+		renderChart("sha", groups, G, ["cpu_sha_mbs"], "MB/s", xr);
+		renderChart("mem", groups, G, ["mem_copy_mbs"], "MB/s", xr);
+		renderChart("seqw", groups, G, ["io_seq_write_mbs"], "MB/s", xr);
+		renderChart("randr", groups, G, ["io_rand_read_iops"], "IOPS", xr);
+	}
+
+	meta.innerHTML = `container bench<span class="sep">/</span>1 vCPU · 2 GiB, hourly<span class="sep">/</span>` +
+		`<b>${rows.length.toLocaleString("en-US")}</b> run${rows.length === 1 ? "" : "s"} in the last 7 days`;
+	stamp.classList.remove("err");
+	stamp.innerHTML = `updated <b>${hhmm(Date.now())}</b>`;
+}
+
+load();
+setInterval(load, 5 * 60 * 1000);
+</script>
+</body>
+</html>

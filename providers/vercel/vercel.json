@@ -1,0 +1,11 @@
+{
+	"rewrites": [
+		{ "source": "/health", "destination": "/api/bench?op=health" },
+		{ "source": "/bench", "destination": "/api/bench?op=bench" }
+	],
+	"functions": {
+		"api/*.js": {
+			"maxDuration": 60
+		}
+	}
+}

@@ -1,0 +1,7 @@
+{
+	"name": "container-bench-vercel",
+	"private": true,
+	"engines": {
+		"node": "22.x"
+	}
+}
