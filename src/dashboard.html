@@ -66,7 +66,18 @@
 	.metric { color: var(--ink); text-align: left !important; padding-left: 0 !important; }
 	.metric .dir { font: 12px var(--sans); color: var(--muted); margin-left: 7px; }
 	thead .lbl { text-align: left; padding-left: 0; font: 10.5px var(--mono); color: var(--faint); letter-spacing: 0.06em; text-transform: uppercase; }
-	td.v { font: 13px var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); width: 26%; }
+	td.v { font: 13px var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); min-width: 196px; }
+	td.v .vline { white-space: nowrap; }
+	/* percentile bar: p10–p90 range in the provider colour, median as a notch. Shared row scale (log when the row spans >8x). */
+	td.v .bar { position: relative; height: 5px; width: 132px; margin: 7px 0 6px auto; background: rgba(237, 235, 227, 0.07); border-radius: 1px; }
+	td.v .bar .rng { position: absolute; top: 0; bottom: 0; min-width: 3px; background: var(--c); opacity: 0.42; border-radius: 1px; }
+	td.v.win .bar .rng { opacity: 0.8; }
+	td.v .bar .med { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--c); border-radius: 1px; }
+	td.v.lose .bar .med { opacity: 0.7; }
+	td.v .sub { display: flex; justify-content: flex-end; gap: 9px; align-items: baseline; font: 10.5px/1.2 var(--mono); color: var(--faint); }
+	td.v .sub .trend.up { color: var(--green); }
+	td.v .sub .trend.down { color: var(--orange); }
+	td.v .sub .trend.flat { color: var(--faint); }
 	td.v .u { color: var(--faint); font-size: 11px; margin-left: 5px; display: inline-block; min-width: 30px; text-align: left; }
 	td.v.lose { color: var(--ink-2); }
 	td.v.win { font-weight: 600; }
@@ -124,6 +135,8 @@
 		figure.wide { grid-column: auto; }
 		.cat { display: none; }
 		.chip { margin-right: 8px; }
+		td.v { min-width: 168px; }
+		td.v .bar { width: 104px; }
 		table { --grow-n: 15px; --grow-l: 3px; }
 	}
 </style>
@@ -175,12 +188,14 @@ const HOURS = 168; // fixed window: last 7 days
 const GAP_MS = 3 * 3600e3; // break lines across gaps longer than this
 const HOUR = 3600e3, DAY = 24 * HOUR;
 
-// [category, label, key, unit, higher-is-better? (null = spec, not ranked)]
+// [category, label, key, unit, higher-is-better? (null = spec, not ranked), missing if <= 0?]
 const METRICS = [
 	["startup", "Cold boot", "cold_boot_ms", "ms", false],
+	["", "Boot · internal", "internal_boot_ms", "ms", false, true],
 	["", "Warm boot", "warm_boot_ms", "ms", false],
 	["", "Warm request", "warm_req_ms", "ms", false],
 	["compute", "CPU · sha256", "cpu_sha_mbs", "MB/s", true],
+	["", "CPU · sha256 ×2 threads", "cpu_sha256mt_mbs", "MB/s", true, true],
 	["", "CPU · primes", "cpu_prime_ms", "ms", false],
 	["memory", "Memory · memcpy", "mem_copy_mbs", "MB/s", true],
 	["disk", "Seq write", "io_seq_write_mbs", "MB/s", true],
@@ -191,7 +206,7 @@ const METRICS = [
 	["", "RAM", "mem_total_mib", "MiB", null],
 ];
 
-const val = v => typeof v === "number" && isFinite(v) && v >= 0 ? v : null;
+const val = (v, posOnly) => typeof v === "number" && isFinite(v) && (posOnly ? v > 0 : v >= 0) ? v : null;
 const fmt = v => v == null ? "—" : v.toLocaleString("en-US", { maximumFractionDigits: v < 100 && v % 1 ? 1 : 0 });
 // Win ratio -> 0..1 on a log scale: <=1.15x stays at baseline, 30x+ is full size.
 const magnitude = r => Math.min(1, Math.max(0, Math.log(r / 1.15) / Math.log(30 / 1.15)));
@@ -212,30 +227,45 @@ function byGroup(rows) {
 	return out;
 }
 
-/* ---- comparison table ---------------------------------------------- */
-function renderCompare(groups, G) {
+/* ---- last 24 h digest ---------------------------------------------- */
+function quantile(sorted, p) {
+	const i = (sorted.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i);
+	return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
+}
+function statsOf(rows, key, posOnly) {
+	const vs = [];
+	for (const r of rows) { const v = val(r[key], posOnly); if (v != null) vs.push(v); }
+	if (!vs.length) return null;
+	vs.sort((a, b) => a - b);
+	return { n: vs.length, med: quantile(vs, 0.5), p10: quantile(vs, 0.1), p90: quantile(vs, 0.9) };
+}
+
+function renderDigest(groups, G, now) {
 	const el = document.getElementById("compare");
 	if (!G.length) {
 		el.innerHTML = `<div class="empty"><p>No runs in the last 7 days.</p><small>the hourly cron will fill this in</small></div>`;
 		return;
 	}
-	// Latest non-null value per metric per group (rows may omit individual metrics).
-	const latest = (g, key) => {
-		const rs = groups[g];
-		for (let i = rs.length - 1; i >= 0; i--) if (val(rs[i][key]) != null) return val(rs[i][key]);
-		return null;
-	};
-	const head = `<tr><th class="cat"></th><th class="lbl">latest run</th>${G.map(g => {
-		const last = groups[g][groups[g].length - 1]._t;
-		return `<th><span class="prov"><span class="dot" style="background:${colorOf(g)}"></span>${esc(nameOf(g))}</span>` +
-			`<span class="sub">${esc(g)} · ${dayFmt(last)} ${hhmm(last)}</span></th>`;
-	}).join("")}</tr>`;
+	const curRows = {}, prevRows = {};
+	for (const g of G) {
+		curRows[g] = groups[g].filter(r => r._t > now - DAY);
+		prevRows[g] = groups[g].filter(r => r._t > now - 2 * DAY && r._t <= now - DAY);
+	}
+	if (!G.some(g => curRows[g].length)) {
+		el.innerHTML = `<div class="empty"><p>No runs in the last 24 hours.</p><small>the charts below cover the full 7 days</small></div>`;
+		return;
+	}
 
-	const body = METRICS.map(([cat, label, key, unit, higher]) => {
-		const vals = Object.fromEntries(G.map(g => [g, latest(g, key)]));
+	const head = `<tr><th class="cat"></th><th class="lbl">last 24 h · median</th>${G.map(g =>
+		`<th><span class="prov"><span class="dot" style="background:${colorOf(g)}"></span>${esc(nameOf(g))}</span>` +
+		`<span class="sub">${esc(g)}</span></th>`).join("")}</tr>`;
+
+	const body = METRICS.map(([cat, label, key, unit, higher, posOnly]) => {
+		const cur = {}, prev = {};
+		for (const g of G) { cur[g] = statsOf(curRows[g], key, posOnly); prev[g] = statsOf(prevRows[g], key, posOnly); }
 		let win = null, chip = "", mag = 0;
 		if (higher !== null) {
-			const cmp = G.filter(g => COMPARABLE.includes(g) && vals[g] != null && vals[g] > 0).map(g => ({ g, v: vals[g] }));
+			const cmp = G.filter(g => COMPARABLE.includes(g) && cur[g] && cur[g].med > 0).map(g => ({ g, v: cur[g].med }));
 			if (cmp.length >= 2) {
 				const better = (a, b) => higher ? b.v > a.v : b.v < a.v;
 				const best = cmp.reduce((a, b) => better(a, b) ? b : a);
@@ -245,11 +275,44 @@ function renderCompare(groups, G) {
 				if (ratio >= 1.05) { win = best.g; chip = `${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}× faster`; mag = magnitude(ratio); }
 			}
 		}
+
+		// Shared percentile-bar scale for the row: linear, or log when the range spans >8x.
+		const present = G.map(g => cur[g]).filter(Boolean);
+		const lo = Math.min(...present.map(s => s.p10)), hi = Math.max(...present.map(s => s.p90));
+		const useLog = lo > 0 && hi / lo > 8;
+		const pos = v => {
+			const f = hi > lo ? (useLog ? Math.log(v / lo) / Math.log(hi / lo) : (v - lo) / (hi - lo)) : 0.5;
+			return Math.min(1, Math.max(0, f));
+		};
+
 		const cells = G.map(g => {
-			const v = vals[g];
-			const cls = v == null ? "na" : win == null || !COMPARABLE.includes(g) ? "" : g === win ? "win" : "lose";
-			return `<td class="v ${cls}">${g === win ? `<span class="chip">${chip}</span>` : ""}<span class="n">${fmt(v)}</span><span class="u">${v != null ? unit : ""}</span></td>`;
+			const s = cur[g];
+			if (!s) return `<td class="v na">—</td>`;
+			const cls = win == null || !COMPARABLE.includes(g) ? "" : g === win ? "win" : "lose";
+			const vline = `<div class="vline">${g === win ? `<span class="chip">${chip}</span>` : ""}` +
+				`<span class="n">${fmt(s.med)}</span><span class="u">${unit}</span></div>`;
+			let bar = "", trend = "";
+			if (higher !== null) {
+				const a = pos(s.p10) * 100, b = pos(s.p90) * 100;
+				bar = `<div class="bar" title="${esc(nameOf(g))} · p10 ${fmt(s.p10)} · median ${fmt(s.med)} · p90 ${fmt(s.p90)} · n ${s.n}">` +
+					`<span class="rng" style="left:${a.toFixed(1)}%;width:${Math.max(0, b - a).toFixed(1)}%"></span>` +
+					`<span class="med" style="left:${(pos(s.med) * 100).toFixed(1)}%"></span></div>`;
+				const p = prev[g];
+				if (p && p.med > 0) {
+					const pct = (s.med - p.med) / p.med;
+					const flat = Math.abs(pct) < 0.05;
+					const good = higher ? pct > 0 : pct < 0;
+					const cls2 = flat ? "flat" : good ? "up" : "down";
+					const glyph = flat ? "·" : good ? "▲" : "▼";
+					const ap = Math.abs(pct) * 100;
+					const txt = flat ? "0%" : (ap >= 10 ? Math.round(ap) : ap.toFixed(1)) + "%";
+					trend = `<span class="trend ${cls2}" title="previous 24 h median ${fmt(p.med)} ${unit}">${glyph} ${txt}</span>`;
+				}
+			}
+			return `<td class="v ${cls}" style="--c:${colorOf(g)}">${vline}${bar}` +
+				`<div class="sub"><span class="cnt">n ${s.n}</span>${trend}</div></td>`;
 		}).join("");
+
 		const dir = higher === true ? `<span class="dir" title="higher is better">↑</span>` : higher === false ? `<span class="dir" title="lower is better">↓</span>` : "";
 		return `<tr class="${cat ? "grp" : ""}"${mag ? ` style="--m:${mag.toFixed(3)}"` : ""}><td class="cat">${cat}</td><td class="metric">${label}${dir}</td>${cells}</tr>`;
 	}).join("");
@@ -362,7 +425,7 @@ async function load() {
 	const groups = byGroup(rows);
 	const G = order(Object.keys(groups));
 	document.body.classList.toggle("is-empty", !G.length);
-	renderCompare(groups, G);
+	renderDigest(groups, G, Date.now());
 
 	if (G.length) {
 		// Shared x-range: first run in the window (or at least 6h back) to now.
