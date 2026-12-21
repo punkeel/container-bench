@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="color-scheme" content="dark" />
-<title>Cloudflare vs Modal · container bench</title>
+<title>Cloudflare vs Modal vs Modal VM · container bench</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
 <style>
 	:root {
@@ -15,6 +15,7 @@
 		--faint: #55544d;
 		--rule: #24241f;
 		--green: #7fee64;
+		--green2: #37b24d;
 		--orange: #f6821f;
 		--serif: "Iowan Old Style", "Charter", "Source Serif Pro", "Source Serif 4", Georgia, serif;
 		--sans: -apple-system, BlinkMacSystemFont, "Inter", "Helvetica Neue", "Segoe UI", sans-serif;
@@ -40,6 +41,7 @@
 	h1 .p { padding-bottom: 2px; border-bottom: 3px solid; }
 	h1 .cf { border-color: var(--orange); }
 	h1 .md { border-color: var(--green); }
+	h1 .vm { border-color: var(--green2); }
 	h1 i { font-size: 0.6em; color: var(--muted); margin: 0 0.3em; }
 	.meta { font: 11.5px/1.4 var(--mono); color: var(--muted); letter-spacing: 0.01em; }
 	.meta b { color: var(--ink-2); font-weight: 400; }
@@ -129,7 +131,7 @@
 <body>
 <header>
 	<div>
-		<h1><span class="p cf">Cloudflare</span><i>vs</i><span class="p md">Modal</span></h1>
+		<h1><span class="p cf">Cloudflare</span><i>vs</i><span class="p md">Modal</span><i>vs</i><span class="p vm">Modal VM</span></h1>
 		<div class="meta" id="meta">container bench<span class="sep">/</span>1 vCPU · 2 GiB<span class="sep">/</span>loading…</div>
 	</div>
 	<div class="meta stamp" id="stamp"></div>
@@ -166,9 +168,9 @@
 
 <script>
 const INK = "#edebe3", MUTED = "#85837a", FAINT = "#55544d", RULE = "#24241f", BG = "#0e0e0c";
-const COLORS = { "1vcpu-2gib": "#f6821f", "modal": "#7fee64" };
-const NAMES = { "1vcpu-2gib": "Cloudflare", "modal": "Modal" };
-const COMPARABLE = ["1vcpu-2gib", "modal"];
+const COLORS = { "1vcpu-2gib": "#f6821f", "modal": "#7fee64", "modal-vm": "#37b24d" };
+const NAMES = { "1vcpu-2gib": "Cloudflare", "modal": "Modal", "modal-vm": "Modal VM" };
+const COMPARABLE = ["1vcpu-2gib", "modal", "modal-vm"];
 const HOURS = 168; // fixed window: last 7 days
 const GAP_MS = 3 * 3600e3; // break lines across gaps longer than this
 const HOUR = 3600e3, DAY = 24 * HOUR;

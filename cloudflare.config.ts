@@ -42,6 +42,10 @@ export default defineConfig({
 			MODAL_BENCH_URL: bindings.text(
 				"https://punkeel--container-bench-serve.us-east.modal.run",
 			),
+			// Modal VM runtime (Sandbox with runtime="vm"), same image/size
+			MODAL_VM_BENCH_URL: bindings.text(
+				"https://punkeel--container-bench-vm-serve.us-east.modal.run",
+			),
 		},
 	},
 	containers: [benchContainer],
