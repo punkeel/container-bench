@@ -96,6 +96,34 @@ function benchSha256() {
 	};
 }
 
+// Two threads hashing: measures whether the platform actually enforces the
+// vCPU quota. On an enforced 1 vCPU, combined throughput ~= single-thread;
+// on an over-committed host, ~= 2x.
+function benchSha256MT() {
+	const { Worker } = require("worker_threads");
+	const code = `
+		const { parentPort } = require("worker_threads");
+		const crypto = require("crypto");
+		const buf = crypto.randomBytes(4 * 1024 * 1024);
+		const t = process.hrtime.bigint();
+		for (let i = 0; i < 5; i++) crypto.createHash("sha256").update(buf).digest();
+		parentPort.postMessage(Number(process.hrtime.bigint() - t) / 1e6);
+	`;
+	return new Promise((resolve, reject) => {
+		let done = 0;
+		let mbs = 0;
+		const onMsg = (ms) => {
+			mbs += (5 * 4) / (ms / 1000);
+			if (++done === 2) resolve({ mbs: round(mbs) });
+		};
+		for (let i = 0; i < 2; i++) {
+			const w = new Worker(code, { eval: true });
+			w.on("message", onMsg);
+			w.on("error", reject);
+		}
+	});
+}
+
 function benchPrimes() {
 	// Trial-division sieve-free prime count: classic integer/branch bench.
 	const limit = 60000;
@@ -200,7 +228,7 @@ function benchRandomRead(size, ops) {
 
 const uptimeMs = () => Math.round(process.uptime() * 1000);
 
-function runBenchmarks() {
+async function runBenchmarks() {
 	const result = {
 		startedAt: new Date().toISOString(),
 		sys: sysInfo(),
@@ -210,6 +238,7 @@ function runBenchmarks() {
 		uptimeMs: uptimeMs(),
 	};
 	result.cpu.sha256 = benchSha256();
+	result.cpu.sha256mt = await benchSha256MT();
 	result.cpu.primes = benchPrimes();
 	result.mem.copy = benchMemCopy();
 	result.io.seqWrite = benchSeqWrite();
@@ -227,7 +256,7 @@ function runBenchmarks() {
 	return result;
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
 	if (req.method !== "GET") {
 		res.writeHead(405).end();
 		return;
@@ -239,7 +268,7 @@ const server = http.createServer((req, res) => {
 	}
 	if (req.url === "/bench") {
 		try {
-			const data = runBenchmarks();
+			const data = await runBenchmarks();
 			res.writeHead(200, { "content-type": "application/json" });
 			res.end(JSON.stringify(data));
 		} catch (err) {

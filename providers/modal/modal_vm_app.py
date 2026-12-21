@@ -25,6 +25,7 @@ that is what a client requesting a Modal VM experiences.
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -90,12 +91,13 @@ def node_fetch(sb: modal.Sandbox, path: str, timeout_s: int) -> dict:
     return json.loads(out)
 
 
-def ensure_vm() -> modal.Sandbox:
-    """Return a live VM sandbox, booting a fresh one when needed."""
+def ensure_vm() -> tuple[modal.Sandbox, float | None]:
+    """Return (live VM sandbox, boot seconds if this call cold-booted it)."""
     with lock:
         sb = state["sb"]
         if sb is not None and sb.poll() is None:
-            return sb
+            return sb, None
+        boot_t0 = time.time()
 
         # Cold: boot a fresh hardware-virtualized VM with the shared image.
         sb = modal.Sandbox.create(
@@ -122,7 +124,7 @@ def ensure_vm() -> modal.Sandbox:
             sb.terminate()
             raise RuntimeError("bench server never became ready inside the VM")
         state["sb"] = sb
-        return sb
+        return sb, time.time() - boot_t0
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -135,11 +137,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 (stdlib naming)
         try:
             if self.path == "/health":
-                sb = ensure_vm()
+                sb, boot_s = ensure_vm()
                 health = node_fetch(sb, "/health", 15)
+                # On a cold boot, include the VM's internal boot time so the
+                # benchmark can compare it with Cloudflare's internal measure.
+                if boot_s is not None:
+                    health["bootMs"] = int(boot_s * 1000)
                 self._send(200, json.dumps(health))
             elif self.path == "/bench":
-                sb = ensure_vm()
+                sb, _ = ensure_vm()
                 bench = node_fetch(sb, "/bench", 180)
                 # Done: tear the VM down so the next run is cold again.
                 with lock:

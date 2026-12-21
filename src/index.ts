@@ -50,6 +50,7 @@ interface ContainerBench {
 	};
 	cpu: {
 		sha256: { ms: number | null; mbs: number | null };
+		sha256mt?: { ms: number | null; mbs: number | null };
 		primes: { ms: number | null; primes: number | null };
 	};
 	mem: { copy: { ms: number | null; mbs: number | null } };
@@ -253,6 +254,7 @@ export class BenchDO extends DurableObject {
 			warmReqMs: r.warmReqMs,
 			warmBootMs: r.warmBootMs,
 			e2eMs: null,
+			internalBootMs: r.coldBootMs,
 			bench: r.bench,
 		});
 	}
@@ -270,6 +272,7 @@ interface Point {
 	warmReqMs: number | null;
 	warmBootMs: number | null;
 	e2eMs: number | null;
+	internalBootMs: number | null;
 	bench: ContainerBench;
 }
 
@@ -300,6 +303,8 @@ function writePoint(p: Point) {
 			num(b.sys.diskTotalMiB), // double13 disk_total_mib
 			num(p.warmBootMs), // double14 warm_boot_ms
 			num(p.e2eMs), // double15 e2e_ms
+			num(p.internalBootMs), // double16 internal_boot_ms
+			num(b.cpu.sha256mt?.mbs), // double17 cpu_sha256mt_mbs
 		],
 	});
 }
@@ -326,7 +331,9 @@ const SERIES_SELECT = `
 		double12 AS vcpus,
 		double13 AS disk_total_mib,
 		double14 AS warm_boot_ms,
-		double15 AS e2e_ms
+		double15 AS e2e_ms,
+		double16 AS internal_boot_ms,
+		double17 AS cpu_sha256mt_mbs
 	FROM events.analyticsEngine."container_bench"`;
 
 async function querySeries(hours: number) {
@@ -364,7 +371,11 @@ async function runExternal(provider: string, rawUrl: string): Promise<void> {
 			signal: AbortSignal.timeout(EXT_FETCH_TIMEOUT_MS),
 		});
 		const body = (await res.json()) as { uptimeMs?: number };
-		return { e2eMs: Date.now() - t, uptimeMs: num(body.uptimeMs) };
+		return {
+			e2eMs: Date.now() - t,
+			uptimeMs: num(body.uptimeMs),
+			bootMs: num((body as { bootMs?: number }).bootMs),
+		};
 	};
 
 	// Cold -> warm sequence, mirroring the Cloudflare side:
@@ -374,6 +385,9 @@ async function runExternal(provider: string, rawUrl: string): Promise<void> {
 	// 3. bench suite
 	const first = await fetchHealth();
 	const cold = first.uptimeMs >= 0 && first.uptimeMs < COLD_THRESHOLD_MS;
+	// The modal-vm entry reports the VM's internal boot on the cold request.
+	const internalBootMs =
+		cold && first.bootMs != null && first.bootMs >= 0 ? first.bootMs : null;
 	const warm = await fetchHealth();
 
 	const bres = await fetch(`${base}/bench`, {
@@ -394,6 +408,7 @@ async function runExternal(provider: string, rawUrl: string): Promise<void> {
 		warmReqMs: warm.e2eMs, // e2e of the immediately-following request
 		warmBootMs: null, // no external equivalent: containers scale to zero
 		e2eMs: first.e2eMs,
+		internalBootMs, // modal-vm only (null => -1)
 		bench,
 	});
 	console.log(
