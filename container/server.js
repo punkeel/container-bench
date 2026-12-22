@@ -56,10 +56,19 @@ function sysInfo() {
 	if (cgMem != null) {
 		memTotalMiB = memTotalMiB == null ? cgMem : Math.min(memTotalMiB, cgMem);
 	}
+	let rootfsFstype = null;
 	try {
 		const st = fs.statfsSync("/tmp");
 		diskTotalMiB = Math.round((st.blocks * st.bsize) / MB);
 		diskFreeMiB = Math.round((st.bfree * st.bsize) / MB);
+	} catch {}
+	try {
+		for (const line of fs.readFileSync("/proc/mounts", "utf8").split("\n")) {
+			const parts = line.split(" ");
+			if (parts[1] === "/" && parts[2] && parts[2] !== "rootfs") {
+				rootfsFstype = parts[2];
+			}
+		}
 	} catch {}
 	return {
 		node: process.version,
@@ -75,6 +84,7 @@ function sysInfo() {
 			: memTotalMiB,
 		diskTotalMiB,
 		diskFreeMiB,
+		rootfsFstype,
 		hostname: os.hostname(),
 	};
 }

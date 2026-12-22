@@ -16,10 +16,20 @@ const EXT_FETCH_TIMEOUT_MS = 60_000;
 // require an account that supports them.
 const CF_INSTANCE = { vcpu: 1, memoryMib: 2048, diskMb: 8192 };
 const CF_SIZE_LABEL = "1vcpu-2gib";
-const SIZES = [
+const CF_LAZY_SIZE_LABEL = "1vcpu-2gib-lazy";
+interface Size {
+	readonly label: string;
+	readonly instance: typeof CF_INSTANCE;
+	readonly env?: Record<string, string>;
+}
+const SIZES: readonly Size[] = [
 	{ label: CF_SIZE_LABEL, instance: CF_INSTANCE },
-] as const;
-type Size = (typeof SIZES)[number];
+	{
+		label: CF_LAZY_SIZE_LABEL,
+		instance: CF_INSTANCE,
+		env: { CLOUDFLARE_EXPERIMENTAL_DISK_PROVIDER_PATH: "disk-provider" },
+	},
+];
 
 export interface SizeResult {
 	size: string;
@@ -46,6 +56,7 @@ interface ContainerBench {
 		memTotalMiB: number | null;
 		diskTotalMiB: number | null;
 		diskFreeMiB: number | null;
+		rootfsFstype?: string | null;
 		hostname: string;
 	};
 	cpu: {
@@ -123,6 +134,7 @@ export class BenchDO extends DurableObject {
 				image: container.images.base,
 				instance: size.instance,
 				enableInternet: false,
+				...(size.env ? { env: size.env } : {}),
 			});
 		} catch (e) {
 			return { ok: false, error: `start() failed: ${String(e)}` };
@@ -341,7 +353,7 @@ async function querySeries(hours: number) {
 	const res = await env.ANALYTICS_SQL.query({
 		// Only keep the matched-size comparison: the current CF size and
 		// external providers. Legacy CF stock-size rows are excluded.
-		query: `${SERIES_SELECT} WHERE timestamp > NOW() - INTERVAL '${h}' HOUR AND (blob1 = '${CF_SIZE_LABEL}' OR blob5 IN ('modal', 'modal-vm')) ORDER BY timestamp ASC`,
+		query: `${SERIES_SELECT} WHERE timestamp > NOW() - INTERVAL '${h}' HOUR AND (blob1 IN ('${CF_SIZE_LABEL}', '${CF_LAZY_SIZE_LABEL}') OR blob5 IN ('modal', 'modal-vm')) ORDER BY timestamp ASC`,
 	});
 	return res.data;
 }
@@ -349,7 +361,7 @@ async function querySeries(hours: number) {
 async function queryLatest() {
 	const res = await env.ANALYTICS_SQL.query({
 		// The Analytics SQL binding requires a time range on every query.
-		query: `${SERIES_SELECT} WHERE timestamp > NOW() - INTERVAL '2160' HOUR AND (blob1 = '${CF_SIZE_LABEL}' OR blob5 IN ('modal', 'modal-vm')) ORDER BY timestamp DESC LIMIT 1`,
+		query: `${SERIES_SELECT} WHERE timestamp > NOW() - INTERVAL '2160' HOUR AND (blob1 IN ('${CF_SIZE_LABEL}', '${CF_LAZY_SIZE_LABEL}') OR blob5 IN ('modal', 'modal-vm')) ORDER BY timestamp DESC LIMIT 1`,
 	});
 	return res.data[0] ?? null;
 }
